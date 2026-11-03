@@ -1,0 +1,132 @@
+# lab-station
+
+The station agent for the **Remote Robotics Learning Lab**, part of an EPICS in IEEE project with the IEEE Chicago Section.
+
+Every robot in the lab has its own small computer (a Raspberry Pi 5 or a Jetson Orin Nano). This program runs on that computer. It receives a student's code from the backend, runs it safely in a fresh container, streams the output back, stops runaway code, and resets the robot.
+
+The first version is a **mock station** that runs on any laptop, so the whole system can be built and tested before any hardware arrives.
+
+---
+
+## Where this fits
+
+```
+                          ┌───────────────────── Station computer (Pi 5 / Jetson) ─────────────────────┐
+ ┌──────────────┐  /run   │  ┌────────────────┐  starts/kills  ┌──────────────────────┐              │
+ │  lab-server  │ ──────▶ │  │ Station agent  │ ─────────────▶ │  Student container   │              │
+ │  (backend)   │ ◀────── │  │ (this repo)    │                │  code + lab-sdk      │              │
+ └──────────────┘ /events │  └────────────────┘                └──────────┬───────────┘              │
+                          │                                               │ SDK commands             │
+                          │                                    ┌──────────▼───────────┐              │
+                          │                                    │  Robot driver        │ ──▶ Robot    │
+                          │                                    │  (safety limits)     │   (later)    │
+                          │                                    └──────────────────────┘              │
+                          └─────────────────────────────────────────────────────────────────────────────┘
+```
+
+- There is **one backend** for the lab and **one station agent per robot**.
+- **A new container for every Run.** Each time a student presses Run, the agent starts a fresh container with their code and deletes it when the program ends. Nothing carries over from one run to the next.
+- **The container is locked down:** no internet, no direct hardware access, not root, read-only, with CPU, memory and time limits.
+- **The robot isn't reset between runs**, only stopped. A full reset happens at the end of each session.
+
+---
+
+## What to build
+
+### Milestone 1: mock station
+
+| # | Feature | Details |
+|---|---|---|
+| 1 | **Agent app** | Python + FastAPI app implementing the Station API below. |
+| 2 | **Run code in a container** | `/run` starts a new Docker container from the student image (Python + `lab-sdk` in mock mode) with the code inside. |
+| 3 | **Container limits** | No network, non-root user, read-only filesystem, memory cap, CPU cap, time limit. |
+| 4 | **Stream output** | Send the program's stdout and stderr to the backend as `/events`, line by line, while it runs. |
+| 5 | **Stop** | `/stop` kills the container immediately. |
+| 6 | **End of run** | Report how the run ended (finished, stopped, error, timeout) and the exit code. Always clean up the container. |
+| 7 | **Reset (mock)** | `/reset` simulates a reset: report each step and the result. |
+| 8 | **Status + heartbeat** | `/status` reports the station state. Send a heartbeat event every few seconds. |
+| 9 | **Failure simulation** | Settings to fake problems (reset fails, station goes offline, low battery), so the backend's handling can be tested. |
+| 10 | **Student container image** | A Dockerfile for the image student code runs in (Python + `lab-sdk`). |
+
+### Later (when hardware arrives)
+
+- Real robot driver for the **robotic arm** (ROS 2), with safety limits enforced in the driver
+- Real reset routines: send the arm home, return objects to their spots, check with the overhead camera
+- Robot drivers for the **mBot2** and the **self-driving vehicle**, including docking and charging
+- Battery and temperature reporting
+- Hardware watchdog and automatic restart on boot
+
+---
+
+## Station API (used by `lab-server`)
+
+Draft. Agree on any change with the `lab-server` side before building it. The mock station and the real stations must use **exactly this API**.
+
+| Method | Path | Body | Purpose | Returns |
+|---|---|---|---|---|
+| POST | `/run` | `{run_id, code, limits: {timeout_s, memory_mb}}` | Start a new container with this code | `{accepted: true}` or `{accepted: false, reason}` |
+| POST | `/stop` | `{run_id}` | Kill the running container | `{ok}` |
+| POST | `/reset` | `{kind: "home" \| "full"}` | `home` = robot to start position (mid-session button). `full` = complete end-of-session reset | `{accepted}`; progress comes as events |
+| GET | `/status` | — | Current state | `{station_id, robot_type, state, version, battery?, temperature?}` |
+| WS | `/events` | — | Live events to the backend | see below |
+
+**States:** `available`, `running`, `resetting`, `charging`, `needs_attention`, `offline`
+
+**Events** (JSON, one per message):
+
+```json
+{"type": "heartbeat", "state": "available", "time": "2026-11-10T15:00:00Z"}
+{"type": "output", "run_id": "...", "stream": "stdout", "text": "Moving joint 1...\n"}
+{"type": "run_ended", "run_id": "...", "reason": "finished | stopped | error | timeout", "exit_code": 0}
+{"type": "reset_progress", "step": "stop | robot | environment | verify", "status": "ok | failed"}
+{"type": "reset_done", "ok": true}
+{"type": "fault", "message": "..."}
+```
+
+---
+
+## Tech stack
+
+| Tech | Used for |
+|---|---|
+| **Python 3.12 + FastAPI** | The agent and its API |
+| **Docker + Docker SDK for Python** | Starting, limiting and killing student containers |
+| **WebSockets** | Sending events to the backend |
+| **pytest** | Tests |
+| **ROS 2 Jazzy** (later) | Talking to the robot driver |
+
+---
+
+## Suggested structure
+
+```
+lab-station/
+├── agent/
+│   ├── main.py           FastAPI app (Station API)
+│   ├── runner.py         start / stop / clean up student containers
+│   ├── events.py         event stream to the backend
+│   ├── reset.py          reset pipeline (mock first)
+│   └── config.py         station id, robot type, limits, failure simulation
+├── images/
+│   └── student/Dockerfile   image student code runs in
+├── drivers/              robot drivers (later: arm, mbot2, vehicle)
+├── tests/
+├── pyproject.toml
+└── README.md
+```
+
+---
+
+## Getting started
+
+_To be filled in once the project is set up (Python version, Docker, how to run the mock station)._
+
+---
+
+## Ground rules
+
+- All changes go through a **pull request** and are reviewed before merging.
+- Keep PRs small: one feature or fix each.
+- **Never commit secrets.** This repo is public.
+- **Safety rule:** student code must never get direct access to hardware or the network. Never weaken the container limits without a review.
+- Changes to the Station API must be agreed with the `lab-server` side and updated in this README.
