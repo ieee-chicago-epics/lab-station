@@ -8,6 +8,48 @@ The first version is a **mock station** that runs on any laptop, so the whole sy
 
 ---
 
+## About the project
+
+The **Remote Robotics Learning Lab** lets high school students program real robots from anywhere, using only a school Chromebook and a web browser. The robots live in one lab. Students sign in, pick a robot, write Python in the browser, press Run and watch the robot move on a live camera feed. Between sessions every robot resets itself, so the lab runs **with no one in the room**.
+
+### The three tracks
+
+Students move through three kinds of robots, from beginner to advanced:
+
+| Track | Level | Stations | What's at each station | What students learn |
+|---|---|---|---|---|
+| **Maze Robot** | Entry | 5 | A Makeblock mBot2 | Motor control, sensors, line following, obstacle avoidance |
+| **Robotic Arm** | Intermediate | 3 | Two 6-axis SO-ARM101 arms (one leader, one follower) and a depth camera | Pick-and-place, inverse kinematics, leader/follower imitation learning |
+| **Self-Driving Vehicle** | Advanced | 3 | A self-built 1/10 scale RC truck with a Jetson Orin Nano Super, 360° LiDAR, a camera and wireless charging | SLAM navigation and deep-learning visual driving through an obstacle course |
+
+Students choose a track, and the system gives them any free station in it.
+
+### How the repos fit together
+
+| Repo | Role |
+|---|---|
+| [`lab-web`](https://github.com/ieee-chicago-epics/lab-web) | The website students, teachers and admins use |
+| [`lab-server`](https://github.com/ieee-chicago-epics/lab-server) | The backend: sign-in, sessions, code checks, station control, health and alerts |
+| [`lab-station`](https://github.com/ieee-chicago-epics/lab-station) | Runs on each robot's computer: runs student code safely, drives the robot and resets it |
+| [`lab-sdk`](https://github.com/ieee-chicago-epics/lab-sdk) | The Python library students use to control the robots |
+
+```
+ Student browser ──▶ lab-web ──▶ lab-server ──▶ lab-station (one per robot) ──▶ Robot
+                                                  runs student code that uses lab-sdk
+```
+
+### Design rules
+
+- **No human in the room.** Every station resets its robot and its surroundings, recharges, checks itself and recovers from crashes on its own. A person is only called when automatic recovery fails.
+- **A reset isn't done until it's verified.** A station is only offered to the next student after a camera check confirms everything is back at the start.
+- **Safety is enforced on the robot side.** Student code can only *ask* the robot to move. A trusted driver on the station enforces speed, position and time limits.
+- **Every run starts clean.** Student code runs in a fresh, locked-down container that is deleted afterwards.
+- **Every failure has a fallback:** take the station out of service safely and alert someone.
+
+The first milestone builds the full loop on the Robotic Arm, using a mock station until the hardware is ready. The Maze Robot and the Self-Driving Vehicle follow.
+
+---
+
 ## Where this fits
 
 ```
@@ -28,6 +70,23 @@ The first version is a **mock station** that runs on any laptop, so the whole sy
 - **A new container for every Run.** Each time a student presses Run, the agent starts a fresh container with their code and deletes it when the program ends. Nothing carries over from one run to the next.
 - **The container is locked down:** no internet, no direct hardware access, not root, read-only, with CPU, memory and time limits.
 - **The robot isn't reset between runs**, only stopped. A full reset happens at the end of each session.
+
+---
+
+## The finished repo
+
+When everything is built, `lab-station` runs on every robot's computer: a Raspberry Pi 5 for the Robotic Arm and Maze Robot stations, and a Jetson Orin Nano Super on each Self-Driving Vehicle. Every station does the following:
+
+- **Runs student code safely:** a fresh container for every run, with no internet, no direct hardware access, not root, read-only, and CPU, memory and time limits. The container is always cleaned up.
+- **Drives the robot through a trusted driver:** a ROS 2 driver owns the hardware and enforces safety limits (speed, joint angles, a geofence for vehicles, timeouts, and stopping if communication is lost). Student code can only send requests to it. There is one driver per track:
+  - **Robotic Arm:** the follower arm's joints and gripper, homing, recording and replaying moves from the leader arm (imitation learning), and a tidy-up routine that uses the depth camera to put objects back.
+  - **Maze Robot:** an mBot2 bridge with driving, sensors and returning to the start spot.
+  - **Self-Driving Vehicle:** steering and throttle (through an Arduino Nano motor controller that stops on its own if commands stop), LiDAR, camera, navigation (Nav2) and driving back onto its wireless charging pad.
+- **Resets itself after every session:** stop the program, then reset the robot, reset the surroundings, charge if needed, and verify with the overhead camera and markers. Each step is retried before the station asks for help (needs attention).
+- **Charges itself:** vehicles drive back onto their wireless charging pads and mBot2s park on theirs. Battery and temperature are reported, and a low battery blocks bookings.
+- **Checks and heals itself:** a self-test after boot and every morning, a heartbeat to the backend, and automatic restarts. A hardware watchdog and a read-only system mean a reboot always comes back clean.
+- **Speaks the Station API** (see below), which grows to include `/selftest` and sensor events.
+- **Keeps the mock station** for development, including simulated failures (failed reset, low battery, station going offline), so the backend's handling can be tested without hardware.
 
 ---
 
