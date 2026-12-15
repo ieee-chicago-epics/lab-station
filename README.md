@@ -156,23 +156,32 @@ Draft. Agree on any change with the `lab-server` side before building it. The mo
 
 ---
 
-## Suggested structure
+## Structure
+
+One codebase runs on all 10 stations. The `agent/` is the same everywhere; only the driver changes by track.
 
 ```
 lab-station/
-├── agent/
+├── agent/                the station program, the same on every station
 │   ├── main.py           FastAPI app (Station API)
 │   ├── runner.py         start / stop / clean up student containers
 │   ├── events.py         event stream to the backend
 │   ├── reset.py          reset pipeline (mock first)
 │   └── config.py         station id, robot type, limits, failure simulation
+├── drivers/              one folder per track; only the station's own driver is loaded
+│   ├── arm/              Robotic Arm: SO-ARM101 joints, gripper, homing (ROS 2)
+│   ├── mbot/             Maze Robot: mBot2 bridge, driving, sensors
+│   └── vehicle/          Self-Driving Vehicle: steering, throttle, LiDAR, Nav2, docking
 ├── images/
 │   └── student/Dockerfile   image student code runs in
-├── drivers/              robot drivers (later: arm, mbot2, vehicle)
 ├── tests/
 ├── pyproject.toml
 └── README.md
 ```
+
+- **Picking the driver:** each station's config sets `robot_type` to `arm`, `mbot` or `vehicle` (the same ids the backend uses), and the agent loads only that driver.
+- **Installing only what a station needs:** each track's dependencies (ROS packages, Nav2, CUDA) are optional installs, for example `pip install -e ".[mbot]"`, so an mBot station never installs the arm or vehicle software.
+- **Why one repo:** a fix to the agent (run, stop, reset, heartbeats) reaches every station at once.
 
 ---
 
